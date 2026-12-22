@@ -1,0 +1,217 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Tri Shift</title>
+<meta name="claude:search" content="A vertical shoot 'em up inspired by Ikaruga with red, green and blue shot colors. Hold the left or right side of the screen to move, switch colors with three buttons, and destroy matching triangle enemies on a black background.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+  /* layout: full-screen canvas, score and lives on top, three color buttons bottom center */
+  :root{color-scheme:dark;--bg:#000;--fg:#fff;--r:#ff3b4e;--g:#38e86b;--b:#3d8bff}
+  html,body{height:100%;background:var(--bg);color:var(--fg);overflow:hidden;overscroll-behavior:none}
+  body{font-family:system-ui,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;
+    padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+  canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+  #pads{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(14px + env(safe-area-inset-bottom,0px));display:flex;gap:12px}
+  #pads button{width:62px;height:62px;border-radius:50%;border:3px solid var(--c);background:#000;padding:0;touch-action:none;-webkit-tap-highlight-color:transparent}
+  #pads button[aria-pressed="true"]{background:var(--c);box-shadow:0 0 18px var(--c)}
+  #pads button:focus-visible{outline:2px solid #fff;outline-offset:3px}
+</style>
+<canvas id="c" aria-label="Game field"></canvas>
+<div id="pads">
+  <button id="p0" style="--c:var(--r)" aria-label="Red" aria-pressed="true"></button>
+  <button id="p1" style="--c:var(--g)" aria-label="Green" aria-pressed="false"></button>
+  <button id="p2" style="--c:var(--b)" aria-label="Blue" aria-pressed="false"></button>
+</div>
+<script>
+const COLORS=['#ff3b4e','#38e86b','#3d8bff'];
+const LEVELS=[
+  {size:28,hp:1,points:10,speed:95,fire:3.2},
+  {size:46,hp:2,points:25,speed:70,fire:2.6},
+  {size:70,hp:3,points:50,speed:48,fire:2.0}
+];
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const pads=[0,1,2].map(i=>document.getElementById('p'+i));
+let W=400,H=700,scale=1;
+let state='ready',color=0,ship,shots,foes,foeShots,bits,score,lives,time,spawnIn,fireIn,safe,overAt=0,best=0;
+try{best=+localStorage.getItem('triShiftBest')||0}catch(e){}
+
+function resize(){
+  const w=innerWidth,h=innerHeight,d=devicePixelRatio||1;
+  W=Math.min(Math.max(w,360),480); scale=w/W;
+  if(h/scale<600) scale=h/600;          // wide screens: keep a tall playfield, centered
+  H=h/scale;
+  cv.width=w*d; cv.height=h*d;
+  const ox=(w-W*scale)/2;
+  ctx.setTransform(d*scale,0,0,d*scale,d*ox,0);
+  if(ship) ship.x=Math.min(ship.x,W-18);
+}
+const shipY=()=>H-130;
+
+function reset(){
+  ship={x:W/2}; shots=[];foes=[];foeShots=[];bits=[];
+  score=0;lives=3;time=0;spawnIn=.6;fireIn=0;safe=1.5;
+}
+// Hook for later: return a number above 1 as time passes to speed up spawns, movement and fire.
+const difficulty=()=>1;
+
+function setColor(i){color=i;pads.forEach((p,n)=>p.setAttribute('aria-pressed',n===i))}
+function start(){
+  if(state==='play') return;
+  if(state==='over'&&performance.now()-overAt<700) return;
+  if(state!=='paused') reset();
+  state='play';
+}
+
+/* input: each finger is tracked separately, so you can move and switch color together */
+const fingers=new Map(), keys=new Set();
+pads.forEach((p,i)=>{
+  p.addEventListener('pointerdown',e=>{e.preventDefault();e.stopPropagation();setColor(i)});
+  p.addEventListener('click',()=>setColor(i));
+});
+addEventListener('pointerdown',e=>{
+  if(state!=='play'){start();return}
+  fingers.set(e.pointerId,e.clientX<innerWidth/2?-1:1);
+});
+addEventListener('pointermove',e=>{if(fingers.has(e.pointerId)) fingers.set(e.pointerId,e.clientX<innerWidth/2?-1:1)});
+for(const t of ['pointerup','pointercancel']) addEventListener(t,e=>fingers.delete(e.pointerId));
+addEventListener('contextmenu',e=>e.preventDefault());
+addEventListener('keydown',e=>{
+  const k=e.key.toLowerCase();
+  if(k==='1'||k==='2'||k==='3') setColor(+k-1);
+  if(['arrowleft','arrowright','a','d'].includes(k)){keys.add(k);e.preventDefault()}
+  if(k===' '||k==='enter'){e.preventDefault();start()}
+});
+addEventListener('keyup',e=>keys.delete(e.key.toLowerCase()));
+function pause(){fingers.clear();keys.clear();if(state==='play') state='paused'}
+document.addEventListener('visibilitychange',()=>{if(document.hidden) pause()});
+addEventListener('blur',pause);
+addEventListener('resize',resize);
+
+function spawn(){
+  const roll=Math.random(), lv=roll<.55?0:roll<.85?1:2, L=LEVELS[lv];
+  foes.push({lv,c:Math.random()*3|0,x:L.size/2+Math.random()*(W-L.size),y:-L.size,hp:L.hp,fire:.7+Math.random()*L.fire});
+}
+function burst(x,y,c,n){
+  for(let i=0;i<n;i++){const a=Math.random()*6.283,s=40+Math.random()*160;
+    bits.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,t:.5,c})}
+}
+function die(){
+  burst(ship.x,shipY(),'#fff',28);
+  lives--; safe=2; foeShots=[];
+  if(lives<=0){
+    state='over';overAt=performance.now();fingers.clear();
+    if(score>best){best=score;try{localStorage.setItem('triShiftBest',best)}catch(e){}}
+  }
+}
+
+function update(dt){
+  const d=difficulty(time); time+=dt; safe-=dt;
+  let dir=0;
+  for(const v of fingers.values()) dir+=v;
+  if(keys.has('arrowleft')||keys.has('a')) dir-=1;
+  if(keys.has('arrowright')||keys.has('d')) dir+=1;
+  ship.x=Math.max(18,Math.min(W-18,ship.x+Math.sign(dir)*270*dt));
+  const sy=shipY();
+
+  fireIn-=dt;
+  if(fireIn<=0){shots.push({x:ship.x,y:sy-22,c:color});fireIn=.18}
+  spawnIn-=dt;
+  if(spawnIn<=0){spawn();spawnIn=(.8+Math.random()*.7)/d}
+
+  for(const s of shots) s.y-=560*dt;
+  for(const f of foes){
+    const L=LEVELS[f.lv];
+    f.y+=L.speed*d*dt; f.fire-=dt*d;
+    if(f.fire<=0&&f.y>0&&f.y<H*.55){foeShots.push({x:f.x,y:f.y+L.size/2,c:f.c});f.fire=L.fire}
+  }
+  for(const b of foeShots) b.y+=210*d*dt;
+
+  // our shots: matching color damages, other colors are blocked
+  for(const s of shots){
+    for(const f of foes){
+      const h=LEVELS[f.lv].size/2;
+      if(f.hp<=0||f.y+h<0) continue;
+      if(hitsFoe(s.x,s.y,5,f)){
+        s.dead=true;
+        if(s.c===f.c){
+          f.hp--; burst(s.x,s.y,COLORS[f.c],4);
+          if(f.hp<=0){score+=LEVELS[f.lv].points;burst(f.x,f.y,COLORS[f.c],8+f.lv*8)}
+        } else burst(s.x,s.y,'#666',2);
+        break;
+      }
+    }
+  }
+
+  if(safe<=0){
+    const rammed=foes.find(f=>f.hp>0&&[[0,-14],[-11,10],[11,10],[0,4]].some(([dx,dy])=>hitsFoe(ship.x+dx,sy+dy,1,f)));
+    const shot=foeShots.find(b=>Math.hypot(b.x-ship.x,b.y-sy)<14);
+    if(rammed){burst(rammed.x,rammed.y,COLORS[rammed.c],16);rammed.hp=0;die()}
+    else if(shot) die();
+  }
+
+  shots=shots.filter(s=>!s.dead&&s.y>-10);
+  foes=foes.filter(f=>f.hp>0&&f.y<H+LEVELS[f.lv].size);
+  foeShots=foeShots.filter(b=>b.y<H+10);
+}
+// circle of radius r against a downward triangle
+function hitsFoe(x,y,r,f){
+  const h=LEVELS[f.lv].size/2, t=(y-(f.y-h))/(2*h);
+  if(y<f.y-h-r||y>f.y+h+r) return false;
+  return Math.abs(x-f.x)<=h*(1-Math.max(0,Math.min(1,t)))+r;
+}
+
+function tri(x,y,half,up,c){
+  const s=up?-1:1;
+  ctx.fillStyle=c;ctx.beginPath();
+  ctx.moveTo(x,y+s*half);ctx.lineTo(x-half,y-s*half);ctx.lineTo(x+half,y-s*half);ctx.fill();
+}
+function dot(x,y,r,c){ctx.fillStyle=c;ctx.beginPath();ctx.arc(x,y,r,0,6.283);ctx.fill()}
+function text(s,y,size,c='#fff'){
+  ctx.fillStyle=c;ctx.font='700 '+size+'px system-ui,sans-serif';ctx.textAlign='center';ctx.fillText(s,W/2,y);
+}
+
+function draw(){
+  ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.fillStyle='#000';ctx.fillRect(0,0,cv.width,cv.height);ctx.restore();
+  for(const f of foes){
+    const L=LEVELS[f.lv];
+    ctx.globalAlpha=[.3,.6,1][Math.ceil(f.hp/L.hp*3)-1];
+    tri(f.x,f.y,L.size/2,false,COLORS[f.c]);
+  }
+  ctx.globalAlpha=1;
+  for(const s of shots) dot(s.x,s.y,5,COLORS[s.c]);
+  for(const b of foeShots){dot(b.x,b.y,8,COLORS[b.c]);dot(b.x,b.y,3,'#fff')}
+  for(const p of bits){ctx.globalAlpha=Math.max(0,p.t*2);dot(p.x,p.y,2.5,p.c)}
+  ctx.globalAlpha=1;
+  if(state!=='over'&&(safe<=0||state!=='play'||(safe*10|0)%2)) tri(ship.x,shipY(),17,true,COLORS[color]);
+
+  const top=34;
+  text(score,top,28);
+  for(let i=0;i<lives;i++) tri(20+i*20,top-9,7,true,'#fff');
+
+  if(state==='ready'){
+    text('TRI SHIFT',H*.34,40);
+    text('Hold left or right side to move',H*.44,17);
+    text('Match your color to the enemy',H*.44+28,17);
+    text('Tap to start',H*.56,22);
+  }
+  if(state==='paused'){text('Paused',H*.42,32);text('Tap to resume',H*.42+36,18)}
+  if(state==='over'){
+    text('Game over',H*.38,36);
+    text('Score '+score+'   Best '+best,H*.38+40,18);
+    text('Tap to play again',H*.55,20);
+  }
+}
+
+let last=0;
+function frame(now){
+  const dt=Math.min((now-last)/1000||0,.033); last=now;
+  if(state==='play') update(dt);
+  if(state==='play'||state==='over'){
+    for(const p of bits){p.x+=p.vx*dt;p.y+=p.vy*dt;p.t-=dt}
+    bits=bits.filter(p=>p.t>0);
+  }
+  draw();
+  requestAnimationFrame(frame);
+}
+resize();reset();requestAnimationFrame(frame);
+</script>
+
+</body></html>
